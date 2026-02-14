@@ -9,8 +9,8 @@ import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { createReplyPrefixOptions } from "../../channels/reply-prefix.js";
-import { resolveStateDir } from "../../config/paths.js";
 import { resolveSessionFilePath } from "../../config/sessions.js";
+import { updatePetActivity } from "../../infra/pet-activity.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import {
@@ -209,40 +209,35 @@ function broadcastChatError(params: {
 
 function broadcastPetActivity(params: {
   context: Pick<GatewayRequestContext, "broadcast" | "chatAbortControllers">;
-  state: "working" | "idle";
+  activity:
+    | "planning"
+    | "processing"
+    | "writing"
+    | "cron_running"
+    | "heartbeat"
+    | "tool_invoking"
+    | "responding";
   runId?: string;
   sessionKey?: string;
-  reason: string;
+  detail: string;
 }) {
   params.context.broadcast("pet.activity", {
-    state: params.state,
-    reason: params.reason,
+    activity: params.activity,
+    detail: params.detail,
     runId: params.runId,
     sessionKey: params.sessionKey,
     activeChatRuns: params.context.chatAbortControllers.size,
     ts: Date.now(),
   });
-  try {
-    const outPath = path.join(resolveStateDir(), "pet-activity.json");
-    fs.writeFileSync(
-      outPath,
-      JSON.stringify(
-        {
-          state: params.state,
-          reason: params.reason,
-          runId: params.runId,
-          sessionKey: params.sessionKey,
-          activeChatRuns: params.context.chatAbortControllers.size,
-          ts: Date.now(),
-        },
-        null,
-        2,
-      ),
-      "utf-8",
-    );
-  } catch {
-    // Best-effort side channel for desktop pet status; ignore file IO errors.
-  }
+  updatePetActivity({
+    activity: params.activity,
+    detail: params.detail,
+    runId: params.runId,
+    sessionKey: params.sessionKey,
+    meta: {
+      activeChatRuns: params.context.chatAbortControllers.size,
+    },
+  });
 }
 
 export const chatHandlers: GatewayRequestHandlers = {
@@ -335,9 +330,9 @@ export const chatHandlers: GatewayRequestHandlers = {
       if (context.chatAbortControllers.size === 0) {
         broadcastPetActivity({
           context,
-          state: "idle",
+          activity: "processing",
           sessionKey,
-          reason: "chat.abort.all",
+          detail: "chat.abort.all",
         });
       }
       respond(true, { ok: true, aborted: res.aborted, runIds: res.runIds });
@@ -366,10 +361,10 @@ export const chatHandlers: GatewayRequestHandlers = {
     if (context.chatAbortControllers.size === 0) {
       broadcastPetActivity({
         context,
-        state: "idle",
+        activity: "processing",
         runId,
         sessionKey,
-        reason: "chat.abort.one",
+        detail: "chat.abort.one",
       });
     }
     respond(true, {
@@ -489,9 +484,9 @@ export const chatHandlers: GatewayRequestHandlers = {
       if (context.chatAbortControllers.size === 0) {
         broadcastPetActivity({
           context,
-          state: "idle",
+          activity: "processing",
           sessionKey: rawSessionKey,
-          reason: "chat.stop",
+          detail: "chat.stop",
         });
       }
       respond(true, { ok: true, aborted: res.aborted, runIds: res.runIds });
@@ -526,11 +521,23 @@ export const chatHandlers: GatewayRequestHandlers = {
       });
       broadcastPetActivity({
         context,
-        state: "working",
+        activity: "processing",
         runId: clientRunId,
         sessionKey: rawSessionKey,
-        reason: "chat.send.start",
+        detail: "chat.send.start",
       });
+      const petKeepalive = setInterval(() => {
+        if (!context.chatAbortControllers.has(clientRunId)) {
+          return;
+        }
+        broadcastPetActivity({
+          context,
+          activity: "processing",
+          runId: clientRunId,
+          sessionKey: rawSessionKey,
+          detail: "chat.send.active",
+        });
+      }, 3000);
       const ackPayload = {
         runId: clientRunId,
         status: "started" as const,
@@ -638,6 +645,13 @@ export const chatHandlers: GatewayRequestHandlers = {
               const { storePath: latestStorePath, entry: latestEntry } =
                 loadSessionEntry(sessionKey);
               const sessionId = latestEntry?.sessionId ?? entry?.sessionId ?? clientRunId;
+              broadcastPetActivity({
+                context,
+                activity: "writing",
+                runId: clientRunId,
+                sessionKey: rawSessionKey,
+                detail: "chat.write.memory",
+              });
               const appended = appendAssistantTranscriptMessage({
                 message: combinedReply,
                 sessionId,
@@ -696,13 +710,14 @@ export const chatHandlers: GatewayRequestHandlers = {
           });
         })
         .finally(() => {
+          clearInterval(petKeepalive);
           context.chatAbortControllers.delete(clientRunId);
           broadcastPetActivity({
             context,
-            state: context.chatAbortControllers.size > 0 ? "working" : "idle",
+            activity: context.chatAbortControllers.size > 0 ? "processing" : "responding",
             runId: clientRunId,
             sessionKey: rawSessionKey,
-            reason: "chat.send.finish",
+            detail: "chat.send.finish",
           });
         });
     } catch (err) {

@@ -27,6 +27,7 @@ import {
 } from "../../commands/agents.config.js";
 import { loadConfig, writeConfigFile } from "../../config/config.js";
 import { resolveSessionTranscriptsDirForAgent } from "../../config/sessions/paths.js";
+import { updatePetActivity } from "../../infra/pet-activity.js";
 import { DEFAULT_AGENT_ID, normalizeAgentId } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
 import {
@@ -485,6 +486,13 @@ export const agentsHandlers: GatewayRequestHandlers = {
     const filePath = path.join(workspaceDir, name);
     const content = String(params.content ?? "");
     await fs.writeFile(filePath, content, "utf-8");
+    if (name === DEFAULT_SOUL_FILENAME || MEMORY_FILE_NAMES.includes(name)) {
+      updatePetActivity({
+        activity: "writing",
+        detail: name === DEFAULT_SOUL_FILENAME ? "writing_soul" : "writing_memory",
+        meta: { agentId, file: name },
+      });
+    }
     const meta = await statFile(filePath);
     respond(
       true,

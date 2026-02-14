@@ -21,6 +21,7 @@ export function createGatewayCloseHandler(params: {
   healthInterval: ReturnType<typeof setInterval>;
   dedupeCleanup: ReturnType<typeof setInterval>;
   agentUnsub: (() => void) | null;
+  agentPetUnsub: (() => void) | null;
   heartbeatUnsub: (() => void) | null;
   chatRunState: { clear: () => void };
   clients: Set<{ socket: { close: (code: number, reason: string) => void } }>;
@@ -91,6 +92,13 @@ export function createGatewayCloseHandler(params: {
     if (params.heartbeatUnsub) {
       try {
         params.heartbeatUnsub();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (params.agentPetUnsub) {
+      try {
+        params.agentPetUnsub();
       } catch {
         /* ignore */
       }

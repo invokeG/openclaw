@@ -19,7 +19,7 @@ import {
   writeConfigFile,
 } from "../config/config.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
-import { clearAgentRunContext, onAgentEvent } from "../infra/agent-events.js";
+import { clearAgentRunContext, getAgentRunContext, onAgentEvent } from "../infra/agent-events.js";
 import {
   ensureControlUiAssetsBuilt,
   resolveControlUiRootOverrideSync,
@@ -32,6 +32,7 @@ import { onHeartbeatEvent } from "../infra/heartbeat-events.js";
 import { startHeartbeatRunner } from "../infra/heartbeat-runner.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
+import { updatePetActivity } from "../infra/pet-activity.js";
 import { setGatewaySigusr1RestartPolicy } from "../infra/restart.js";
 import {
   primeRemoteSkillsCache,
@@ -454,7 +455,77 @@ export async function startGatewayServer(
     }),
   );
 
+  const agentPetUnsub = onAgentEvent((evt) => {
+    const runContext = getAgentRunContext(evt.runId);
+    if (runContext?.isHeartbeat) {
+      const reasonValue = evt.data?.reason;
+      const reason =
+        typeof reasonValue === "string" && reasonValue.trim() ? reasonValue : "heartbeat_check";
+      updatePetActivity({
+        activity: "heartbeat",
+        detail: reason,
+        runId: evt.runId,
+        sessionKey: evt.sessionKey,
+      });
+      return;
+    }
+
+    const phaseValue = evt.data?.phase;
+    const phase = typeof phaseValue === "string" ? phaseValue : undefined;
+    const toolNameValue = evt.data?.name;
+    const toolName = typeof toolNameValue === "string" ? toolNameValue.toLowerCase() : "";
+
+    if (evt.stream === "tool") {
+      const isWritingTool =
+        toolName.includes("write") ||
+        toolName.includes("edit") ||
+        toolName.includes("replace") ||
+        toolName.includes("patch") ||
+        toolName.includes("append") ||
+        toolName.includes("memory") ||
+        toolName.includes("soul") ||
+        toolName.includes("log");
+      updatePetActivity({
+        activity: isWritingTool ? "writing" : "tool_invoking",
+        detail: phase && toolName ? `${phase}:${toolName}` : (phase ?? toolName ?? "tool"),
+        runId: evt.runId,
+        sessionKey: evt.sessionKey,
+      });
+      return;
+    }
+    if (evt.stream === "assistant") {
+      updatePetActivity({
+        activity: "responding",
+        detail: "assistant_stream",
+        runId: evt.runId,
+        sessionKey: evt.sessionKey,
+      });
+      return;
+    }
+    if (evt.stream === "lifecycle") {
+      // phase=end/stop often lands after assistant output; keeping this as "processing"
+      // causes post-answer lingering busy state.
+      if (phase && phase !== "start") {
+        return;
+      }
+      updatePetActivity({
+        activity: "planning",
+        detail: `lifecycle_${phase || "unknown"}`,
+        runId: evt.runId,
+        sessionKey: evt.sessionKey,
+      });
+    }
+  });
+
   const heartbeatUnsub = onHeartbeatEvent((evt) => {
+    const reasonValue = (evt as { reason?: unknown })?.reason;
+    const reason =
+      typeof reasonValue === "string" && reasonValue.trim() ? reasonValue : "heartbeat_check";
+    updatePetActivity({
+      activity: "heartbeat",
+      detail: reason,
+      meta: { event: evt },
+    });
     broadcast("heartbeat", evt, { dropIfSlow: true });
   });
 
@@ -623,6 +694,7 @@ export async function startGatewayServer(
     healthInterval,
     dedupeCleanup,
     agentUnsub,
+    agentPetUnsub,
     heartbeatUnsub,
     chatRunState,
     clients,

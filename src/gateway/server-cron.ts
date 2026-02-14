@@ -9,6 +9,7 @@ import { CronService } from "../cron/service.js";
 import { resolveCronStorePath } from "../cron/store.js";
 import { runHeartbeatOnce } from "../infra/heartbeat-runner.js";
 import { requestHeartbeatNow } from "../infra/heartbeat-wake.js";
+import { updatePetActivity } from "../infra/pet-activity.js";
 import { enqueueSystemEvent } from "../infra/system-events.js";
 import { getChildLogger } from "../logging.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -92,6 +93,19 @@ export function buildGatewayCronService(params: {
     log: getChildLogger({ module: "cron", storePath }),
     onEvent: (evt) => {
       params.broadcast("cron", evt, { dropIfSlow: true });
+      if (evt.action === "finished") {
+        updatePetActivity({
+          activity: "processing",
+          detail: "cron_finished",
+          meta: { jobId: evt.jobId, status: evt.status },
+        });
+      } else {
+        updatePetActivity({
+          activity: "cron_running",
+          detail: "cron_running",
+          meta: { jobId: evt.jobId, action: evt.action },
+        });
+      }
       if (evt.action === "finished") {
         const logPath = resolveCronRunLogPath({
           storePath,
